@@ -40,17 +40,27 @@ def get_mac_address() -> str:
     return ":".join(f"{(mac >> (8 * i)) & 0xFF:02X}" for i in reversed(range(6)))
 
 
-def get_local_ip() -> str:
-    """Get the local IP address used for LAN communication."""
+def get_local_ip(peer: str = "8.8.8.8") -> str | None:
+    """Return the local IPv4 address the kernel would use to reach `peer`.
+
+    Connecting a UDP socket sends no packet; it only asks the routing table
+    which source address it would pick. Passing the address of the client
+    that sent the discovery query gives the LAN address that client can
+    reach, with no dependence on internet access.
+
+    Returns None when there is no route (e.g. Wi-Fi not associated yet):
+    a reply advertising 0.0.0.0 makes POS apps drop the printer, so the
+    caller must not answer rather than answer with that.
+    """
     try:
-        # Connect to a public IP to determine which local interface is used
-        s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-        s.connect(("8.8.8.8", 80))
-        ip = s.getsockname()[0]
-        s.close()
-        return ip
-    except Exception:
-        return "0.0.0.0"
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+            s.connect((peer, DISCOVERY_PORT))
+            ip = s.getsockname()[0]
+    except OSError:
+        return None
+    if ip in ("0.0.0.0", "") or ip.startswith("127."):
+        return None
+    return ip
 
 
 _SIOCGIFADDR = 0x8915
@@ -229,24 +239,38 @@ def run(model: str, print_port: int):
     signal.signal(signal.SIGINT, handle_signal)
 
     mac = get_mac_address()
-    ip = get_local_ip()
-    mask_bytes, gw_bytes = get_network_info(ip)
-    response = build_response(ip, mac, model, print_port)
-    logger.info(
-        "Advertising IP: %s, MAC: %s, mask: %s, gw: %s",
-        ip, mac,
-        socket.inet_ntoa(mask_bytes), socket.inet_ntoa(gw_bytes),
-    )
 
-    # Listen on 0.0.0.0 to receive broadcasts, but use a separate
-    # socket bound to our real IP for sending responses
-    recv_sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-    recv_sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-    recv_sock.settimeout(1.0)
-    recv_sock.bind(("0.0.0.0", DISCOVERY_PORT))
+    # The advertised IP, mask and gateway are worked out per query, not once
+    # at startup: started before Wi-Fi had an address, the responder used to
+    # advertise 0.0.0.0 until the next restart, and POS apps silently drop a
+    # printer at 0.0.0.0. Replies are cached per local IP.
+    responses: dict[str, bytes] = {}
+    last_ip = None
 
-    send_sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-    send_sock.bind((ip, 0))  # bind to our real IP, any port
+    def response_for(peer: str) -> tuple[str, bytes] | None:
+        nonlocal last_ip
+        ip = get_local_ip(peer)
+        if ip is None:
+            return None
+        if ip not in responses:
+            responses[ip] = build_response(ip, mac, model, print_port)
+        if ip != last_ip:
+            mask_bytes, gw_bytes = get_network_info(ip)
+            logger.info(
+                "Advertising IP: %s, MAC: %s, mask: %s, gw: %s",
+                ip, mac,
+                socket.inet_ntoa(mask_bytes), socket.inet_ntoa(gw_bytes),
+            )
+            last_ip = ip
+        return ip, responses[ip]
+
+    # One socket for both directions: replies must come FROM UDP port 22222,
+    # as a real Star printer's do. StarIO on Android (e.g. Square Register)
+    # discards discovery replies from any other source port.
+    sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    sock.settimeout(1.0)
+    sock.bind(("0.0.0.0", DISCOVERY_PORT))
 
     logger.info(
         "Discovery responder listening on UDP port %d, advertising as %s",
@@ -256,7 +280,7 @@ def run(model: str, print_port: int):
 
     while running:
         try:
-            data, addr = recv_sock.recvfrom(BUFFER_SIZE)
+            data, addr = sock.recvfrom(BUFFER_SIZE)
         except socket.timeout:
             continue
         except OSError:
@@ -266,14 +290,22 @@ def run(model: str, print_port: int):
             continue
         kind = "structured" if is_structured_query(data) else "loose"
         logger.info("Discovery request (%s) from %s:%d", kind, addr[0], addr[1])
+        found = response_for(addr[0])
+        if found is None:
+            logger.warning(
+                "No local address routes to %s; not answering (would advertise 0.0.0.0)",
+                addr[0],
+            )
+            continue
+        ip, response = found
         try:
-            send_sock.sendto(response, addr)
-            logger.debug("Sent response from %s to %s:%d", ip, addr[0], addr[1])
+            sock.sendto(response, addr)
+            logger.debug("Sent response from %s:%d to %s:%d",
+                         ip, DISCOVERY_PORT, addr[0], addr[1])
         except OSError as e:
             logger.error("Failed to send discovery response: %s", e)
 
-    recv_sock.close()
-    send_sock.close()
+    sock.close()
     logger.info("Discovery responder stopped")
 
 
