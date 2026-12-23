@@ -253,7 +253,7 @@ The installer:
 ## Shopify POS setup
 
 1. On the iPad, open **Shopify POS > Settings > Hardware > Printers**.
-2. The printer should appear automatically as a Star TSP143III.
+2. The printer should appear automatically as a Star TSP143IIILAN.
 3. For the cash drawer: **Settings > Hardware > Cash Drawer** > select the printer.
 
 ## File reference
@@ -303,13 +303,14 @@ systemctl status tsp143-bridge
 CLI flags (edit `/opt/tsp143-bridge/run.sh` to customize):
 
 - `print_server_bidir.py -p 9100 -s 9101 -d /dev/usb/lp0 -v`
-- `star_discovery.py -m TSP143III -p 9100 -v`
+- `star_discovery.py -m TSP143IIILAN -p 9100 -v`
 
 ## Troubleshooting
 
 | Symptom | Cause & Fix |
 |---------|-------------|
 | Printer not discovered in Shopify | iPad and Pi must be on the same subnet with no client isolation. Check `journalctl -u tsp143-bridge -f` for `Discovery request from ...` lines. If the bridge logs show queries but Shopify doesn't list the printer, the iPad's WiFi may be on a separate VLAN — see also [`research/notes-discovery-tsp143iiilan.md`](research/notes-discovery-tsp143iiilan.md) for the full topology gotcha list. |
+| Shopify POS on iPad lists the printer as "Unknown" and won't print | The discovery reply must carry a model name Star's SDK knows. `star_discovery.py` advertises `TSP143IIILAN`; don't override it with `-m TSP143III`. Remove and re-add the printer after changing it. |
 | Nothing prints | Verify `/dev/usb/lp0` exists (`ls -l /dev/usb/lp0`). Check the `tsp-bridge` user is in the `lp` group. Try `echo hello > /dev/usb/lp0` as root. |
 | Duplicate prints | The bridge must forward ALL data to USB unmodified and forward ALL real ASB back. Any synthetic/cached ASB with a stale ETB counter will cause retries. |
 | Cash drawer won't open | Check the RJ12 cable is in the printer's DK port. The drawer-kick command (`ESC p 0`) rides inline with print data — no special bridge handling needed. |
