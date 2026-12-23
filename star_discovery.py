@@ -26,6 +26,10 @@ logger = logging.getLogger("star_discovery")
 DISCOVERY_PORT = 22222
 BUFFER_SIZE = 1024
 DISCOVERY_MAGIC = b"STR_BCAST"
+# Names a real TSP143IIILAN reports. Shopify POS on iPad matches on them; the
+# made-up "TSP143III" was listed as "unknown".
+FULL_MODEL = "TSP143IIILAN"
+SHORT_MODEL = "TSP100LAN"
 # Real Star printers send a 28-byte structured query: 16-byte STR_BCAST cell
 # + "RQ1.0.0\0" version + 0x001C length + 2-byte request id. The response
 # template at 0x10 mirrors this with "RS1.0.1\0". See research/notes-discovery-tsp143iiilan.md.
@@ -145,6 +149,17 @@ def is_structured_query(data: bytes) -> bool:
     return True
 
 
+def is_other_version_query(data: bytes) -> bool:
+    """True for a structured query in a protocol version we don't speak.
+
+    Shopify POS on iPad broadcasts each query twice, as RQ1.0.0 and as
+    RQ4.0.0. Our reply is in the RS1 format, so it only answers RQ1.
+    """
+    version = data[REQUEST_VERSION_OFFSET:REQUEST_VERSION_OFFSET + REQUEST_VERSION_LEN]
+    return (data[:9] == DISCOVERY_MAGIC and version[:2] == b"RQ"
+            and version != REQUEST_VERSION_PREFIX)
+
+
 def is_discovery_query(data: bytes) -> bool:
     """Accept either the well-formed 28-byte form or any packet containing
     the STR_BCAST magic. The loose path stays as a fallback for older clients
@@ -203,7 +218,8 @@ def build_response(ip: str, mac: str, model: str, port: int) -> bytes:
 
     # 0x24: Short model name (16 bytes, null-padded)
     resp[0x24:0x34] = bytearray(16)
-    short = model.encode("ascii")[:16]
+    # The real TSP143IIILAN reports its chassis name here, not its model name.
+    short = SHORT_MODEL.encode("ascii")[:16]
     resp[0x24:0x24 + len(short)] = short
 
     # 0x4E: MAC address (6 bytes)
@@ -288,6 +304,10 @@ def run(model: str, print_port: int):
 
         if not is_discovery_query(data):
             continue
+        if is_other_version_query(data):
+            logger.debug("Ignoring %s discovery request from %s:%d",
+                         data[0x10:0x17].decode("ascii", "replace"), addr[0], addr[1])
+            continue
         kind = "structured" if is_structured_query(data) else "loose"
         logger.info("Discovery request (%s) from %s:%d", kind, addr[0], addr[1])
         found = response_for(addr[0])
@@ -312,7 +332,7 @@ def run(model: str, print_port: int):
 def main():
     parser = argparse.ArgumentParser(description="Star Micronics discovery responder")
     parser.add_argument(
-        "-m", "--model", default="TSP143III", help="Model name to advertise (default: TSP143III)"
+        "-m", "--model", default=FULL_MODEL, help="Model name to advertise (default: %(default)s)"
     )
     parser.add_argument(
         "-p", "--print-port", type=int, default=9100, help="Print server TCP port (default: 9100)"

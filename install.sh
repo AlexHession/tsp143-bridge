@@ -49,7 +49,7 @@ echo ""
 echo "Next steps:"
 echo "  1. Ensure the Pi is on the same Wi-Fi network as your iPad."
 echo "  2. Open Shopify POS > Settings > Hardware > Printers."
-echo "  3. The printer should appear automatically as 'TSP143III'."
+echo "  3. The printer should appear automatically as 'TSP143IIILAN'."
 echo "  4. If not, add it manually using this Pi's IP address:"
 ip -4 addr show wlan0 2>/dev/null | grep -oP 'inet \K[\d.]+' | head -1 \
     | xargs -I{} echo "     Pi IP address: {}"
